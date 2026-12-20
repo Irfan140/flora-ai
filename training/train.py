@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import torch
+from src.training.strategy import apply_params, optimization
+from src.training.artifacts import read
 
 from src.data.dataloader import create_dataloaders
 from src.data.dataset import ensure_dataset_available
@@ -38,7 +40,47 @@ def run_training(
     """Run one single or distributed training session."""
     load_environment()
     config = load_pipeline_config(config_path)
-    config.update(dict(overrides or {}))
+    resume = resume or config.get("resume")
+    if resume:
+        saved = read(resume)
+        if "optimizer_state_dict" not in saved:
+            raise ValueError("Resume requires a full training checkpoint")
+        previous = saved["config"]
+        config.update(
+            {
+                key: previous[key]
+                for key in (
+                    "model",
+                    "epochs",
+                    "warmup_epochs",
+                    "optimizer",
+                    "learning_rate",
+                    "weight_decay",
+                    "seed",
+                    "loss",
+                    "monitor_metric",
+                    "monitor_mode",
+                    "mixed_precision",
+                    "grad_clip_norm",
+                )
+            }
+        )
+        config["batch_size"] = previous.get("global_batch_size", previous["batch_size"])
+        for key in (
+            "image_size",
+            "image_channels",
+            "mean",
+            "std",
+            "augment",
+            "class_names",
+            "validation_split",
+            "test_split",
+            "kaggle_dataset",
+        ):
+            if config["data"].get(key) != previous["data"].get(key):
+                raise ValueError(f"Resume dataset mismatch: {key}")
+    else:
+        config = apply_params(config, overrides or {})
     state = setup_distributed()
     tracker: MLflowTracker | None = None
     try:
@@ -52,7 +94,9 @@ def run_training(
         distributed_config = dict(config.get("distributed", {}))
         batch_size_mode = str(distributed_config.get("batch_size_mode", "per_gpu"))
         if batch_size_mode not in {"global", "per_gpu"}:
-            raise ValueError("distributed.batch_size_mode must be 'global' or 'per_gpu'.")
+            raise ValueError(
+                "distributed.batch_size_mode must be 'global' or 'per_gpu'."
+            )
         if state.enabled and batch_size_mode == "global":
             if batch_size % state.world_size != 0:
                 raise ValueError(
@@ -71,8 +115,7 @@ def run_training(
 
         data_config = config["data"]
         model_config = dict(config["model"])
-        if "dropout" in config:
-            model_config["dropout"] = config["dropout"]
+
         if state.enabled:
             # Rank zero downloads the data before the other workers load it.
             if is_main_process():
@@ -86,24 +129,14 @@ def run_training(
             pin_memory=bool(data_config.get("pin_memory", device.type == "cuda")),
             seed=int(config.get("seed", 42)),
         )
-        model_config["in_channels"] = loaders.in_channels
+        if model_config["num_classes"] != loaders.num_classes:
+            raise ValueError("Dataset and model class counts differ")
         model_config["num_classes"] = loaders.num_classes
         config["model"] = model_config
         config["class_names"] = list(loaders.class_names)
         model = build_model(model_config).to(device)
         model = wrap_distributed(model, device, state)
-        optimizer_name = str(config.get("optimizer", "adamw")).lower()
-        optimizer_classes = {
-            "adam": torch.optim.Adam,
-            "adamw": torch.optim.AdamW,
-        }
-        if optimizer_name not in optimizer_classes:
-            raise ValueError(f"Unsupported optimizer: {optimizer_name}")
-        optimizer = optimizer_classes[optimizer_name](
-            model.parameters(),
-            lr=float(config.get("learning_rate", 1e-3)),
-            weight_decay=float(config.get("weight_decay", 1e-4)),
-        )
+        optimizer, scheduler = optimization(model, config)
         criterion = build_loss(str(config.get("loss", "cross_entropy")))
         output_dir = Path(config.get("output_dir", "outputs"))
         checkpoint_manager = CheckpointManager(
@@ -112,8 +145,10 @@ def run_training(
             mode=str(config.get("monitor_mode", "max")),
             every_n_epochs=int(config.get("checkpoint_every", 5)),
         )
+        config["parameter_count"] = sum(p.numel() for p in model.parameters())
         tracker = MLflowTracker(
-            enabled=bool(config.get("mlflow", {}).get("enabled", True)) and is_main_process(),
+            enabled=bool(config.get("mlflow", {}).get("enabled", True))
+            and is_main_process(),
             tracking_uri=config.get("mlflow", {}).get("tracking_uri"),
             experiment_name=os.getenv("MLFLOW_EXPERIMENT_NAME")
             or str(config.get("mlflow", {}).get("experiment_name", "flora-ai-vit-v1")),
@@ -136,6 +171,7 @@ def run_training(
         trainer = Trainer(
             model=model,
             optimizer=optimizer,
+            scheduler=scheduler,
             criterion=criterion,
             device=device,
             train_loader=loaders.train,
@@ -150,7 +186,9 @@ def run_training(
         )
         resume_path = resume or config.get("resume") or config.get("resume_from")
         start_epoch = trainer.resume(str(resume_path)) if resume_path else 0
-        result = trainer.fit(epochs=int(config.get("epochs", 30)), start_epoch=start_epoch)
+        result = trainer.fit(
+            epochs=int(config.get("epochs", 30)), start_epoch=start_epoch
+        )
         if is_main_process():
             print(json.dumps(result, indent=2))
         return result
@@ -161,7 +199,9 @@ def run_training(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train the configured image classifier.")
+    parser = argparse.ArgumentParser(
+        description="Train the configured image classifier."
+    )
     parser.add_argument("--config", default="configs/train.yaml")
     parser.add_argument("--resume", default=None)
     parser.add_argument("--params-file", default=None)
@@ -198,7 +238,7 @@ def main() -> None:
         if args.params_file:
             command.extend(["--params-file", str(Path(args.params_file).resolve())])
         print(f"Launching DDP training across {gpu_count} GPUs.", flush=True)
-        subprocess.run(command, cwd=config_path.parent.parent, check=True)
+        subprocess.run(command, cwd=Path(__file__).resolve().parent, check=True)
         return
 
     overrides: dict[str, Any] = {}

@@ -1,1 +1,2 @@
-"""Package marker for the local project build."""
+"""Flora AI training component."""
+__version__ = "1.0.0"

@@ -10,6 +10,7 @@ import torch
 from src.data.dataloader import create_dataloaders
 from src.models import build_model
 from src.tracking.mlflow_utils import MLflowTracker
+from src.training.strategy import ARCH, apply_params, optimization
 from src.training.loss import build_loss
 from src.training.trainer import Trainer
 from src.utils.seed import set_seed
@@ -19,28 +20,38 @@ def objective(trial: Any, config: Mapping[str, Any]) -> float:
     """Train one trial and return its final validation accuracy."""
     tuning_config = dict(config.get("tuning", {}))
     data_config = dict(config["data"])
-    model_config = dict(config["model"])
-    learning_rate = trial.suggest_float(
-        "learning_rate",
-        float(tuning_config.get("learning_rate_min", 1e-4)),
-        float(tuning_config.get("learning_rate_max", 1e-2)),
-        log=True,
-    )
-    batch_size = trial.suggest_categorical(
-        "batch_size", list(tuning_config.get("batch_sizes", [32, 64, 128]))
-    )
-    dropout = trial.suggest_float(
-        "dropout",
-        float(tuning_config.get("dropout_min", 0.1)),
-        float(tuning_config.get("dropout_max", 0.5)),
-    )
-    weight_decay = trial.suggest_float(
-        "weight_decay",
-        float(tuning_config.get("weight_decay_min", 1e-6)),
-        float(tuning_config.get("weight_decay_max", 1e-3)),
-        log=True,
-    )
-
+    params = {
+        "batch_size": trial.suggest_categorical(
+            "batch_size", tuning_config["batch_sizes"]
+        )
+    }
+    for key in ("learning_rate", "weight_decay", "dropout", "attention_dropout"):
+        params[key] = trial.suggest_float(
+            key,
+            tuning_config[key + "_min"],
+            tuning_config[key + "_max"],
+            log=key in {"learning_rate", "weight_decay"},
+        )
+    if tuning_config["architecture"]:
+        choices = tuning_config["choices"]
+        if (
+            set(choices) != ARCH
+            or any(
+                h <= 0 or d % h
+                for h in choices["num_heads"]
+                for d in choices["embed_dim"]
+            )
+            or any(
+                p <= 0 or data_config["image_size"] % p for p in choices["patch_size"]
+            )
+        ):
+            raise ValueError("Architecture choices must be mutually compatible")
+        for key, values in choices.items():
+            params[key] = trial.suggest_categorical(key, values)
+    config = apply_params(config, params)
+    config["epochs"] = tuning_config["epochs"]
+    model_config = config["model"]
+    batch_size = config["batch_size"]
     set_seed(int(config.get("seed", 42)) + int(trial.number))
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     num_workers = int(
@@ -54,17 +65,10 @@ def objective(trial: Any, config: Mapping[str, Any]) -> float:
         distributed=False,
         seed=int(config.get("seed", 42)),
     )
-    model_config["dropout"] = dropout
-    model_config["in_channels"] = loaders.in_channels
-    model_config["num_classes"] = loaders.num_classes
+    if model_config["num_classes"] != loaders.num_classes:
+        raise ValueError("Dataset and model class counts differ")
     model = build_model(model_config).to(device)
-    optimizer_name = str(config.get("optimizer", "adamw")).lower()
-    optimizer_classes = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}
-    if optimizer_name not in optimizer_classes:
-        raise ValueError(f"Unsupported optimizer: {optimizer_name}")
-    optimizer = optimizer_classes[optimizer_name](
-        model.parameters(), lr=learning_rate, weight_decay=weight_decay
-    )
+    optimizer, scheduler = optimization(model, config)
     tracker_config = dict(config.get("mlflow", {}))
     tracker = MLflowTracker(
         enabled=bool(tracker_config.get("enabled", True)),
@@ -79,11 +83,11 @@ def objective(trial: Any, config: Mapping[str, Any]) -> float:
         tracker.log_params(
             {
                 "trial": trial.number,
-                "learning_rate": learning_rate,
-                "batch_size": int(batch_size),
-                "dropout": dropout,
-                "weight_decay": weight_decay,
-                "optimizer": optimizer_name,
+                **params,
+                **{f"model.{k}": v for k, v in model_config.items()},
+                **{f"data.{k}": v for k, v in data_config.items()},
+                "parameter_count": sum(p.numel() for p in model.parameters()),
+                "optimizer": config["optimizer"],
                 "classes": len(loaders.class_names),
                 "epochs": int(tuning_config.get("epochs", 10)),
                 "device": str(device),
@@ -94,6 +98,7 @@ def objective(trial: Any, config: Mapping[str, Any]) -> float:
         trainer = Trainer(
             model=model,
             optimizer=optimizer,
+            scheduler=scheduler,
             criterion=build_loss(str(config.get("loss", "cross_entropy"))),
             device=device,
             train_loader=loaders.train,

@@ -17,7 +17,8 @@ def evaluate_model(
     dataloader: Iterable[Any],
     device: torch.device | str,
     criterion: nn.Module | None = None,
-) -> dict[str, float]:
+    classes=None,
+) -> dict:
     """Evaluate on a loader and reduce metric counts across DDP workers."""
     selected_device = torch.device(device)
     model.eval()
@@ -35,9 +36,9 @@ def evaluate_model(
         logits = model(images)
         predictions = logits.argmax(dim=1)
         encoded = targets.to(torch.long) * class_count + predictions.to(torch.long)
-        confusion += torch.bincount(
-            encoded, minlength=class_count**2
-        ).reshape(class_count, class_count)
+        confusion += torch.bincount(encoded, minlength=class_count**2).reshape(
+            class_count, class_count
+        )
         batch_size = targets.size(0)
         if criterion is not None:
             loss_sum += criterion(logits, targets).to(torch.float64) * batch_size
@@ -59,4 +60,15 @@ def evaluate_model(
     }
     if criterion is not None:
         metrics["loss"] = float((loss_sum / sample_count.clamp_min(1.0)).item())
+    if classes:
+        metrics["confusion_matrix"] = confusion.long().tolist()
+        metrics["per_class"] = {
+            name: dict(
+                precision=precision[i].item(),
+                recall=recall[i].item(),
+                f1=f1[i].item(),
+                support=int(confusion[i].sum()),
+            )
+            for i, name in enumerate(classes)
+        }
     return metrics

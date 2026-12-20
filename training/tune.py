@@ -71,6 +71,8 @@ def _find_resume_study(
     """Find a requested study or the newest study matching the configured prefix."""
     summaries = optuna.study.get_all_study_summaries(storage=storage)
     if study_name:
+        if not study_name.startswith(study_prefix + "-"):
+            raise ValueError("Incompatible study namespace")
         if not any(summary.study_name == study_name for summary in summaries):
             raise ValueError(
                 f"Optuna study {study_name!r} was not found in the shared journal."
@@ -258,7 +260,7 @@ def _launch_gpu_workers(
         try:
             process = subprocess.Popen(
                 command,
-                cwd=config_path.parent.parent,
+                cwd=Path(__file__).resolve().parent,
                 env=environment,
             )
         except Exception as error:
@@ -421,13 +423,13 @@ def _run_final_training(
     """Run the final training entry point, which enables DDP from config."""
     command = [
         sys.executable,
-        str(config_path.parent.parent / "train.py"),
+        str(Path(__file__).resolve().with_name("train.py")),
         "--config",
         str(config_path),
     ]
     if best_params_path is not None:
         command.extend(["--params-file", str(best_params_path)])
-    subprocess.run(command, cwd=config_path.parent.parent, check=True)
+    subprocess.run(command, cwd=Path(__file__).resolve().parent, check=True)
 
 
 def _run_coordinator(args: argparse.Namespace) -> None:
@@ -472,7 +474,7 @@ def _run_coordinator(args: argparse.Namespace) -> None:
     seed = int(config.get("seed", 42))
     sampler = TPESampler(seed=seed)
     storage = _create_storage(journal_path)
-    study_prefix = str(tuning_config.get("study_name", "image-cnn-tuning"))
+    study_prefix = str(tuning_config.get("study_name", "flora-ai-vit-v1"))
     if args.resume_study:
         study_name = _find_resume_study(
             storage,

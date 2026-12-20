@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping
 
+from .artifacts import metadata, read
 import torch
 from torch import nn
 
@@ -72,6 +73,7 @@ class CheckpointManager:
             state["scaler_state_dict"] = scaler.state_dict()
         if config is not None:
             state["config"] = dict(config)
+            state.update(metadata(config))
 
         saved: dict[str, Path] = {}
         torch.save(state, self.last_path)
@@ -96,7 +98,7 @@ class CheckpointManager:
         strict: bool = True,
     ) -> dict[str, Any]:
         """Restore states and return checkpoint metadata."""
-        checkpoint = torch.load(path, map_location=device, weights_only=False)
+        checkpoint = read(path)
         unwrap_model(model).load_state_dict(checkpoint["model_state_dict"], strict=strict)
         if optimizer is not None and "optimizer_state_dict" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -121,6 +123,6 @@ def load_model_checkpoint(
     strict: bool = True,
 ) -> dict[str, Any]:
     """Load model weights from a saved training checkpoint."""
-    checkpoint = torch.load(path, map_location=device, weights_only=False)
+    checkpoint = read(path)
     unwrap_model(model).load_state_dict(checkpoint["model_state_dict"], strict=strict)
     return checkpoint
