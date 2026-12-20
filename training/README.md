@@ -1,168 +1,87 @@
-# Five-Flowers Image Classification
+# Flora AI training 1.0.0
 
-A modular PyTorch CNN project for classifying flower images. It downloads or reads the configured Kaggle dataset, tunes hyperparameters with Optuna, trains a model, saves checkpoints, and logs runs to local MLflow or DagsHub.
+## Installation
 
-The current configuration uses the [5-Flowers Dataset](https://www.kaggle.com/datasets/irfan140/5-flowers), a cleaned copy published for reproducible training in the Training-pipeline project. Its original source is the [Flowers Dataset by imsparsh](https://www.kaggle.com/datasets/imsparsh/flowers-dataset). The dataset is licensed CC0-1.0 (public domain). Change the Kaggle ID in `configs/data.yaml` to use another compatible dataset.
+From a Linux shell with uv installed, clone the release. Run all subsequent commands from the training directory.
 
-## GPU and training modes
-
-The pipeline uses one GPU per Optuna trial during tuning. After tuning, `train.py` automatically starts DDP across all visible GPUs when `distributed.enabled` and `distributed.use_all_gpus` are true.
-
-| Command | GPU use | What it does |
-| --- | --- | --- |
-| `python train.py` | All visible GPUs by default | Runs DDP when multiple GPUs are available; otherwise uses one GPU or CPU |
-| `python tune.py` | One GPU per concurrent trial | Runs the configured Optuna trials in parallel, then trains the best configuration using DDP across visible GPUs |
-| `python train.py --no-ddp` | One GPU | Forces a regular single-process training run |
-
-The default config runs 40 trials with ten epochs per trial. On a two-GPU Kaggle runtime, 20 trials run on each GPU, then the final 30-epoch run uses both GPUs. During final training, rank zero prints loss and validation metrics after every epoch; Optuna trial output is unchanged. The configured batch size is treated as the total batch across GPUs, so the tuned batch size is preserved for final training. Trial workers share an Optuna journal under `experiments/optuna.log`. Run `tune.py` directly; do not launch it with `torchrun`.
-
-## The 5-Flowers dataset
-
-The dataset contains JPG images in five classes:
-
-- Daisy (`daisy`)
-- Dandelion (`dandelion`)
-- Rose (`rose`)
-- Sunflower (`sunflower`)
-- Tulip (`tulip`)
-
-Each class has its own folder. The class-folder layout can be loaded directly with PyTorch `ImageFolder`, Keras `image_dataset_from_directory`, or this project's loader:
-
-```text
-flowers/
-  daisy/*.jpg
-  dandelion/*.jpg
-  rose/*.jpg
-  sunflower/*.jpg
-  tulip/*.jpg
+```bash
+git clone --branch v1.0.0 https://github.com/Irfan140/flora-ai.git
+cd flora-ai/training
+uv sync --locked
+cp .env.example .env
 ```
 
-For a simple experiment, an 80/20 train/validation split and image sizes of 128×128 or 224×224 are good starting points. This project defaults to 128×128 and reserves separate 10% validation and 10% test holdouts for an unsplit dataset, giving an 80/10/10 split. Adjust `image_size`, `validation_split`, and `test_split` in `configs/data.yaml` as needed.
+The local distribution is flora-ai-training and uses Python 3.13. Kaggle uses requirements.txt with the runtime's existing CUDA packages. Check device visibility with `uv run python -c "import torch; print(torch.cuda.device_count())"` locally.
 
-## Accepted dataset layouts
+## Data and reproducibility
 
-The loader also accepts explicit train, validation, and test folders:
+[5-Flowers](https://www.kaggle.com/datasets/irfan140/5-flowers) is a cleaned copy of [imsparsh's dataset](https://www.kaggle.com/datasets/imsparsh/flowers-dataset), CC0-1.0. In configs/data.yaml, the ID irfan140/5-flowers drives automatic download. Set KAGGLE_API_TOKEN in .env if authentication is needed.
 
-```text
-dataset/
-  train/
-    class_a/*.jpg
-    class_b/*.jpg
-  validation/       # optional, labeled class folders
-    class_a/*.jpg
-    class_b/*.jpg
-  test/              # optional, labeled class folders
-    class_a/*.jpg
-    class_b/*.jpg
+The loader searches nested directories for flowers/{daisy,dandelion,rose,sunflower,tulip} containing JPGs. Explicit train, validation and test folders must share the same classes. Missing holdouts come from training images. With unsplit data, seed 42 assigns approximately 80/10/10 by image count. Preserve the original files, order, seed, lockfile and configuration for comparisons. Parallel trial ordering and resumed random augmentation can vary.
+
+ImageFolder converts to RGB. Training uses random resized crops, flips and brightness/contrast jitter when augment is true. Evaluation uses bilinear square resize. Both scale to [0,1] and normalize with mean [0.485,0.456,0.406] and standard deviation [0.229,0.224,0.225].
+
+## Model and training
+
+configs/model.yaml defines a randomly initialized pre-norm ViT. A stride-16 convolution produces 64 patches from 128×128 RGB images. A learned CLS token and positions feed six blocks of width 192, three heads, GELU MLP ratio 4 and separate dropout and attention dropout of 0.1. Layer normalization and a linear head produce five raw logits. The baseline has 2,830,853 parameters. Keep image dimensions consistent with data.yaml. Patch size must divide image size and heads must divide width.
+
+Choose a fixed run or tuning followed by final training. Both write to the same output directory, so archive prior runs first.
+
+```bash
+uv run python train.py --config configs/train.yaml
+uv run python tune.py --config configs/train.yaml
 ```
 
-Recognized split names include `training`, `train_set`, `training_set`, `valid`, `val`, `validation_set`, `test_set`, and `testing`. If labeled validation or test folders are missing, the loader makes deterministic holdouts from labeled training images. Metrics then describe those held-out images, not any unlabeled test folder.
+configs/train.yaml sets 30 epochs, AdamW at 0.0003, weight decay 0.01, three warmup epochs followed by cosine decay, gradient norm clipping at 1 and CUDA mixed precision. The loss is cross entropy. These settings are starting points.
 
-## Configuration and credentials
+Training automatically launches DDP across visible GPUs. Global batch 64 means 32 images per rank on two GPUs. Rank zero saves checkpoints and logs metrics. Use --no-ddp for one process. An explicit alternative is `uv run torchrun --standalone --nproc_per_node=2 train.py --config configs/train.yaml`.
 
-- `configs/data.yaml`: Kaggle dataset ID, data paths, image size, split fractions, and loader settings.
-- `configs/model.yaml`: CNN channel widths and dropout.
-- `configs/train.yaml`: epochs, optimizer, batch size, learning rate, checkpoint paths, MLflow, and Optuna ranges.
+## Optuna and recovery
 
-For local use, copy `.env.example` to `.env`. Keep real credentials in `.env` only; never commit them.
+Launch tune.py once. One worker per GPU optimizes last-epoch validation accuracy, with sequential CPU fallback. Twelve trials of ten epochs reduce the previous 40-trial compute budget. Trial settings include learning rate, batch size, weight decay and both dropouts. Enable tuning.architecture to also search width, depth, heads, MLP ratio and patch size. Every listed width must support every listed head count. Smaller patches increase attention memory. Reduce batch sizes if memory runs out.
 
-```powershell
-Copy-Item .env.example .env
+Workers restart up to max_worker_restarts. Review failed trials before using results. If none succeed the coordinator falls back to base settings. Preserve experiments/vit-v1/optuna.log between sessions. After stopping old workers, resume with unchanged search settings. Use --resume-study NAME for a specific study. To separate tuning and training use the last two commands.
+
+```bash
+uv run python tune.py --resume
+uv run python tune.py --skip-final-training
+uv run python train.py --params-file experiments/vit-v1/best_params.json
 ```
 
-The pipeline downloads the dataset configured in `configs/data.yaml` when it cannot find the files locally. On Kaggle, keep internet enabled; you do not need to attach the dataset as a notebook input. If Kaggle requires API authentication, add a Kaggle API token as a notebook secret named `KAGGLE_API_TOKEN`; the downloader retrieves it automatically when needed. For local runs, set `KAGGLE_API_TOKEN` in `.env`.
+## Evaluation and artifacts
 
-For DagsHub, use the MLflow URL shown in the DagsHub repository's **Remote** settings:
+Full checkpoints under outputs/vit-v1/checkpoints include unwrapped weights, optimizer, scheduler, scaler, epoch, best metric and resolved configuration. Keep best.pth alongside last.pth when moving a run. Periodic files are saved every five epochs. Resume uses the original training horizon and schedule.
 
-```dotenv
-MLFLOW_TRACKING_URI=https://dagshub.com/<DAGSHUB_USERNAME>/<DAGSHUB_REPO>.mlflow
-MLFLOW_TRACKING_USERNAME=<DAGSHUB_USERNAME>
-MLFLOW_TRACKING_PASSWORD=<DAGSHUB_ACCESS_TOKEN>
-MLFLOW_EXPERIMENT_NAME=kaggle-image-cnn
+```bash
+uv run python train.py --resume outputs/vit-v1/checkpoints/last.pth
+uv run python evaluate.py --config configs/train.yaml --checkpoint outputs/vit-v1/checkpoints/best.pth
 ```
 
-The DagsHub token needs write access to the repository. In Kaggle, store it as a Kaggle Secret named `DAGSHUB_TOKEN`; the notebook retrieves it before training.
+Evaluate after model selection. The evaluator restores the saved architecture, normalization and split settings. outputs/vit-v1/test.json contains test loss, accuracy, macro precision, recall and F1, per-class scores and support, and a confusion matrix with true rows and predicted columns in class order.
 
-## Run on Kaggle
-
-The notebook clones this GitHub repository, installs dependencies, reads the configured dataset, runs parallel Optuna trials, then performs multi-GPU final training. Kaggle must be able to clone the GitHub repo; make it public or configure GitHub authentication for the notebook.
-
-1. Open the Kaggle Notebook editor and select **File → Import Notebook**.
-2. Import `kaggle/kaggle_train.ipynb` from your computer.
-3. In notebook settings, enable **Internet** and select the **GPU T4 x2** accelerator.
-4. Under **Add-ons → Secrets**, attach `DAGSHUB_TOKEN` with your DagsHub access token. If Kaggle requires API authentication to download the dataset, also attach a `KAGGLE_API_TOKEN` secret.
-5. Confirm the GitHub clone URL and DagsHub username/repository in the notebook, then choose **Run All**.
-
-The notebook's training cell runs the parallel tuning stage and then the final DDP training stage:
+Evaluation of a full checkpoint also writes outputs/vit-v1/model.pt. This PyTorch dictionary uses format_version 1 and architecture_version 1. It holds training_version, model_state_dict, model (all ViT arguments including name), preprocessing (RGB, size, channels, resize, scale, mean and std), class_names and class_to_idx. No optimizer or dataset is required to reconstruct it.
 
 ```python
-!python training-pipeline/tune.py --config training-pipeline/configs/train.yaml
+from src.training.artifacts import reconstruct
+from src.data.transforms import get_image_transform
+
+model, artifact = reconstruct("outputs/vit-v1/model.pt")
+transform = get_image_transform(artifact["preprocessing"])
 ```
 
-The next cell evaluates the best checkpoint on the labeled holdout split:
+Use RGB PIL inputs. The loader uses weights_only=True and validates metadata. Legacy CNN weights require the historical code or fresh ViT training.
 
-```python
-!python training-pipeline/evaluate.py --config training-pipeline/configs/train.yaml --checkpoint /kaggle/working/outputs/checkpoints/best.pth
-```
+## MLflow and Kaggle
 
-For a single fixed-parameter run, use this command instead:
+Local MLflow uses experiments/vit-v1/mlflow.db and mlruns. For DagsHub set MLFLOW_TRACKING_URI to the repository MLflow URL, MLFLOW_TRACKING_USERNAME to your account and MLFLOW_TRACKING_PASSWORD to a write token. Leave MLFLOW_EXPERIMENT_NAME unset for separate flora-ai-vit-v1 and flora-ai-vit-v1-tuning experiments. Tracking errors issue a warning and training continues. Check local checkpoints if uploads fail.
 
-```python
-!python training-pipeline/train.py --config training-pipeline/configs/train.yaml
-```
+Import kaggle/kaggle_train.ipynb manually into a fresh Kaggle notebook. Enable Internet, select GPU T4 x2 and attach DAGSHUB_TOKEN in Secrets. Attach KAGGLE_API_TOKEN if required. The existing DagsHub destination irfanmehmud140/flowers-image-classification remains independent of GitHub. Run all cells to clone the tag, install dependencies, download data, tune, train, evaluate and export. Save /kaggle/working/outputs/vit-v1 and /kaggle/working/flora-ai/training/experiments/vit-v1 before ending the session. If rerunning in an existing session, confirm the checkout version.
 
-Kaggle writes checkpoints to `/kaggle/working/outputs/checkpoints`. The best checkpoint is also logged as an MLflow artifact. View remote runs in the DagsHub repository's **Experiments** tab or MLflow UI.
-
-## Local commands
-
-Run from the project root.
-
-### Train once
+## Validation
 
 ```bash
-python train.py --config configs/train.yaml
+uv run python -m compileall -q train.py tune.py evaluate.py src tests
+uv run python -m unittest discover -s tests -v
 ```
 
-### Tune and train with the best parameters
-
-```bash
-python tune.py --config configs/train.yaml
-```
-
-The defaults are 40 trials, ten epochs per trial, and then a 30-epoch final run. With two GPUs, the trials are split between two independent workers and the final run uses both GPUs. Best parameters are saved to `experiments/best_params.json`. Add `--skip-final-training` to stop after tuning.
-
-Tuning uses the shared Optuna journal at `experiments/optuna.log`. If a Kaggle session or coordinator stops, restart it with `python tune.py --config configs/train.yaml --resume` to continue the newest study with the configured `tuning.study_name` prefix. To resume a specific study, pass `--resume-study <full-study-name>`; the full name is printed when the study starts. Resume only after the previous coordinator and its workers have stopped, and keep the same search-space settings. A failed GPU worker is restarted up to `tuning.max_worker_restarts` times, and the remaining trials are redistributed to available GPUs. MLflow failures disable logging for that trial but do not stop training. `tuning.max_failed_trials` limits failed or pruned trials. If tuning ends with at least one completed trial, final training uses the best completed parameters; with no completed trials, it uses the base parameters in the config.
-
-### DDP on two GPUs
-
-```bash
-torchrun --standalone --nproc_per_node=2 train.py --config configs/train.yaml
-```
-
-DDP uses `DistributedSampler`; only rank 0 logs to MLflow and saves checkpoints. Since `distributed.use_all_gpus` is enabled by default, `python train.py` also launches DDP automatically when more than one GPU is visible. Pass `--no-ddp` to force one GPU.
-
-To tune on multiple GPUs, then run final training with DDP on two GPUs:
-
-```bash
-python tune.py --config configs/train.yaml --skip-final-training && python train.py --config configs/train.yaml --params-file experiments/best_params.json
-```
-
-`tuning.parallel_trials`, `tuning.gpu_ids`, and `tuning.max_parallel_trials` control trial scheduling in `configs/train.yaml`. Set `parallel_trials: false` to run trials sequentially on one GPU. `data.num_workers` is set to one so two GPU processes do not oversubscribe Kaggle's CPU workers.
-
-### Evaluate a checkpoint
-
-```bash
-python evaluate.py --config configs/train.yaml --checkpoint outputs/checkpoints/best.pth
-```
-
-Evaluation reports accuracy, precision, recall, F1, and loss.
-
-## Checkpoints and MLflow
-
-Checkpoints are saved under `outputs/checkpoints/`:
-
-- `last.pth` after each epoch
-- `best.pth` when the monitored validation metric improves
-- `checkpoint_epoch_N.pth` every five epochs
-
-Local MLflow metadata is in `experiments/mlflow.db`; artifacts are in `experiments/mlruns`. Set `MLFLOW_TRACKING_URI` to the DagsHub URL for future remote runs. The tracker logs parameters, per-epoch metrics, and the best checkpoint. Existing local runs stay local unless migrated or rerun against DagsHub.
+Synthetic fixtures exercise the model and checkpoint lifecycle without downloading flowers. Confirm CUDA, NCCL, secrets and remote uploads on Kaggle separately.
