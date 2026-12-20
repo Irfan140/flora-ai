@@ -10,7 +10,7 @@ from torch import nn
 
 from src.training.callbacks import Callback, CallbackList
 from src.training.checkpoint import CheckpointManager
-from src.utils.distributed import is_main_process, reduce_sum
+from src.utils.distributed import is_main_process, reduce_sum, unwrap_model
 
 
 class Trainer:
@@ -65,6 +65,7 @@ class Trainer:
             train_metrics = self.train_epoch()
             validation_metrics = self.validate()
             metrics = {**train_metrics, **validation_metrics}
+            metrics["learning_rate"] = self.optimizer.param_groups[0]["lr"]
             self._step_scheduler(metrics)
 
             saved = self._save_checkpoint(epoch, metrics)
@@ -149,7 +150,7 @@ class Trainer:
         from src.evaluation.evaluate import evaluate_model
 
         metrics = evaluate_model(
-            model=self.model,
+            model=unwrap_model(self.model),
             dataloader=self.val_loader,
             device=self.device,
             criterion=self.criterion,

@@ -19,7 +19,7 @@ def load_environment(env_file: str | Path = ".env") -> None:
         from dotenv import load_dotenv
     except ImportError:
         return
-    load_dotenv(dotenv_path=env_file, override=False)
+    load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / env_file, override=False)
 
 
 def _resolve_tracking_config(config_uri: str | None = None) -> tuple[str, str | None]:
@@ -57,7 +57,7 @@ class MLflowTracker:
         self,
         enabled: bool = True,
         tracking_uri: str | None = None,
-        experiment_name: str = "kaggle-image-cnn",
+        experiment_name: str = "flora-ai-vit-v1",
         run_name: str | None = None,
     ) -> None:
         self.enabled = enabled

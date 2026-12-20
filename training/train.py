@@ -1,4 +1,4 @@
-"""Train a CNN on the configured Kaggle image dataset."""
+"""Train a ViT on the configured Kaggle image dataset."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ import torch
 
 from src.data.dataloader import create_dataloaders
 from src.data.dataset import ensure_dataset_available
-from src.models.cnn import build_model
+from src.models import build_model
 from src.training.checkpoint import CheckpointManager
 from src.training.loss import build_loss
 from src.training.trainer import Trainer
@@ -116,7 +116,7 @@ def run_training(
             enabled=bool(config.get("mlflow", {}).get("enabled", True)) and is_main_process(),
             tracking_uri=config.get("mlflow", {}).get("tracking_uri"),
             experiment_name=os.getenv("MLFLOW_EXPERIMENT_NAME")
-            or str(config.get("mlflow", {}).get("experiment_name", "kaggle-image-cnn")),
+            or str(config.get("mlflow", {}).get("experiment_name", "flora-ai-vit-v1")),
             run_name=run_name,
         )
         if is_main_process():

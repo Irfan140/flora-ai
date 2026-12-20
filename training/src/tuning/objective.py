@@ -8,7 +8,7 @@ from typing import Any, Mapping
 import torch
 
 from src.data.dataloader import create_dataloaders
-from src.models.cnn import build_model
+from src.models import build_model
 from src.tracking.mlflow_utils import MLflowTracker
 from src.training.loss import build_loss
 from src.training.trainer import Trainer
@@ -69,7 +69,7 @@ def objective(trial: Any, config: Mapping[str, Any]) -> float:
     tracker = MLflowTracker(
         enabled=bool(tracker_config.get("enabled", True)),
         tracking_uri=tracker_config.get("tracking_uri"),
-        experiment_name=f"{tracker_config.get('experiment_name', 'kaggle-image-cnn')}-tuning",
+        experiment_name=f"{tracker_config.get('experiment_name', 'flora-ai-vit-v1')}-tuning",
     )
     gpu_id = os.getenv("TUNING_GPU_ID")
     if not gpu_id:

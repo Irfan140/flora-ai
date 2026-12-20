@@ -77,18 +77,9 @@ def create_dataloaders(
             rank=rank,
             shuffle=True,
         )
-        validation_sampler = DistributedSampler(
-            splits.validation,
-            num_replicas=world_size,
-            rank=rank,
-            shuffle=False,
-        )
-        test_sampler = DistributedSampler(
-            splits.test,
-            num_replicas=world_size,
-            rank=rank,
-            shuffle=False,
-        )
+        # Avoid padding holdouts with duplicate samples.
+        validation_sampler = range(rank, len(splits.validation), world_size)
+        test_sampler = range(rank, len(splits.test), world_size)
 
     loader_options: dict[str, Any] = {
         "num_workers": worker_count,

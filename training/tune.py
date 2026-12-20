@@ -450,7 +450,7 @@ def _run_coordinator(args: argparse.Namespace) -> None:
         enabled=bool(tracker_config.get("enabled", True)),
         tracking_uri=tracker_config.get("tracking_uri"),
         experiment_name=(
-            f"{tracker_config.get('experiment_name', 'kaggle-image-cnn')}-tuning"
+            f"{tracker_config.get('experiment_name', 'flora-ai-vit-v1')}-tuning"
         ),
     )
     n_trials = int(tuning_config.get("n_trials", 40))

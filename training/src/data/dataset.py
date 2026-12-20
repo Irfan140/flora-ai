@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from copy import copy
 import subprocess
 from collections import deque
 from dataclasses import dataclass
@@ -67,10 +68,7 @@ def get_image_datasets(
     if not 0 < validation_split or not 0 < test_split or validation_split + test_split >= 1:
         raise ValueError("validation_split and test_split must be positive and sum to less than 1")
 
-    transform = get_image_transform(
-        image_size=image_size,
-        image_channels=image_channels,
-    )
+    transform = get_image_transform(data_config)
     layout = _find_layout(dataset_root)
     if layout is None:
         raise ValueError(
@@ -78,7 +76,7 @@ def get_image_datasets(
             "Expected train/class_name/image.jpg and optional validation/test folders."
         )
 
-    return _load_splits(
+    splits = _load_splits(
         layout=layout,
         transform=transform,
         validation_split=validation_split,
@@ -86,6 +84,15 @@ def get_image_datasets(
         image_channels=image_channels,
         seed=seed,
     )
+
+    if tuple(data_config.get("class_names", splits.class_names)) != splits.class_names:
+        raise ValueError("Unexpected class folders")
+    train = splits.train
+    if isinstance(train, torch.utils.data.Subset):
+        train.dataset = copy(train.dataset)
+        train = train.dataset
+    train.transform = get_image_transform(data_config, training=True)
+    return splits
 
 
 def ensure_dataset_available(data_config: Mapping[str, Any]) -> Path:

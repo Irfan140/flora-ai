@@ -20,7 +20,7 @@ def _config_path(value: str, train_config_path: Path) -> Path:
     if candidate.is_absolute():
         return candidate
     project_candidate = train_config_path.parent.parent / candidate
-    for path in (candidate, project_candidate, train_config_path.parent / candidate):
+    for path in (project_candidate, train_config_path.parent / candidate):
         if path.exists():
             return path
     return train_config_path.parent / candidate
@@ -77,6 +77,9 @@ def load_pipeline_config(path: str | Path) -> dict[str, Any]:
                 Path(kaggle_output_dir) / checkpoint_name
             )
 
+    for field, key in (("image_size", "image_size"), ("in_channels", "image_channels")):
+        if config["model"][field] != config["data"][key]:
+            raise ValueError(f"Model and dataset disagree on {field}")
     return config
 
 

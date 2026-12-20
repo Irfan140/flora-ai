@@ -5,7 +5,7 @@ import json
 
 from src.data.dataloader import create_dataloaders
 from src.evaluation.evaluate import evaluate_model
-from src.models.cnn import build_model
+from src.models import build_model
 from src.tracking.mlflow_utils import load_environment
 from src.training.checkpoint import load_model_checkpoint
 from src.training.loss import build_loss
