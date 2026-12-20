@@ -1,0 +1,11 @@
+name: vision-transformer
+image_size: 128
+patch_size: 16
+in_channels: 3
+num_classes: 5
+embed_dim: 192
+depth: 6
+num_heads: 3
+mlp_ratio: 4.0
+dropout: 0.1
+attention_dropout: 0.1

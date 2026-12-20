@@ -51,3 +51,10 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+/training/data/
+**/outputs/
+**/experiments/
+*.pth
+*.pt
+*.journal
+*.ipynb.tmp

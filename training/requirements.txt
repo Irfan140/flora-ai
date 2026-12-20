@@ -1,0 +1,8 @@
+numpy>=1.26
+torch>=2.4
+torchvision>=0.19
+kaggle>=2.2.4
+PyYAML>=6.0
+python-dotenv>=1.0
+mlflow>=2.14
+optuna>=4
